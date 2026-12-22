@@ -218,7 +218,8 @@ def _fill_vtk_cell_array_from_gs2(
         connectivity = grid[2].object[:].nodes.value - 1
         assert connectivity.shape[1] == 3
         n = len(connectivity)
-        offsets = np.arange(n) * 3
+        # VTK offsets need n + 1 entries (the last one marks the end of the final cell)
+        offsets = np.arange(n + 1) * 3
         cells.SetData(numpy_to_vtk(offsets), numpy_to_vtk(connectivity.flatten()))
         ugrid.SetCells(VTK_TRIANGLE, cells)
 
