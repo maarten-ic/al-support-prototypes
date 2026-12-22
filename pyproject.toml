@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "h5py-imas-reader"
+version = "0.1.0"
+description = "Read IMAS data directly from HDF5 files with h5py, without the access layer"
+requires-python = ">=3.10"
+dependencies = [
+    "h5py",
+    "imas-python",
+]
+
+[tool.setuptools]
+package-dir = { "" = "src/helpers" }
+py-modules = ["h5py_imas_reader"]

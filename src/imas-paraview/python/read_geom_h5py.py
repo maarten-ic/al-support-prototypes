@@ -1,0 +1,315 @@
+# Adapated from:
+# https://github.com/iterorganization/IMAS-ParaView/blob/develop/imas_paraview/io/read_geom.py
+#
+# Methods have been updated to read directly from h5py datasets instead of IMAS-Python
+
+"""
+A collection of methods to read a grid_ggd IDS node into a VTK dataset.
+These methods copy contents from the grid_ggd/space and grid_ggd/grid_subset
+children into distinct vtkUnstructuredGrid objects.
+"""
+
+import logging
+
+import numpy as np
+from h5py_imas_reader import H5pyIMASHelper
+from imas import identifiers
+from vtk import vtkCellArray
+from vtkmodules.util.numpy_support import numpy_to_vtk
+from vtkmodules.vtkCommonCore import vtkIdList, vtkPoints
+from vtkmodules.vtkCommonDataModel import (
+    VTK_EMPTY_CELL,
+    VTK_HEXAHEDRON,
+    VTK_LINE,
+    VTK_POLY_LINE,
+    VTK_POLYGON,
+    VTK_POLYHEDRON,
+    VTK_PYRAMID,
+    VTK_QUAD,
+    VTK_TETRA,
+    VTK_TRIANGLE,
+    VTK_VERTEX,
+    VTK_WEDGE,
+    vtkUnstructuredGrid,
+)
+
+logger = logging.getLogger("imas_paraview")
+
+
+def convert_grid_subset_geometry_to_unstructured_grid(
+    grid_ggd: H5pyIMASHelper, subset_idx: int, vtk_grid_points
+) -> vtkUnstructuredGrid:
+    """Copy the elements found in given grid_ggd/grid_subset IDS node into a
+    vtkUnstructuredGrid instance. This method uses the supplied point coordinates in
+    the form of a vtkPoints instance.
+    Args:
+        grid_ggd: a grid_ggd ids node
+        subset_idx: an index into grid_ggd/grid_subset
+        vtk_grid_points: the point coordinates corresponding to 1d objects in
+        the subset elements.
+        progress: Progress indicator for Paraview.
+
+
+    Returns:
+        The vtkUnstructuredGrid containing the given points.
+    """
+    grid = vtkUnstructuredGrid()
+    grid.SetPoints(vtk_grid_points)
+    if subset_idx >= 0:
+        _fill_vtk_cell_array_from_gs(grid_ggd, subset_idx, grid)
+    else:
+        _fill_vtk_cell_array_from_gs2(grid_ggd, grid)
+    return grid
+
+
+def fill_vtk_points(
+    grid_ggd: H5pyIMASHelper,
+    space_idx: int,
+    points: vtkPoints,
+    ids_name: str,
+    progress=None,
+) -> None:
+    """Populate the vtkPoints data structure with coordinates from the grid_ggd/space
+    IDS node.
+
+    Args:
+        grid_ggd: a grid_ggd ids node.
+        space_idx: an index into the grid_ggd/space AoS.
+        points: the vtk points instance.
+        ids_name: The name of the IDS.
+        progress: Progress indicator for Paraview.
+    """
+    num_objects0d = len(grid_ggd.space[space_idx].objects_per_dimension[0].object)
+    logger.info(
+        "Reading %d points from grid_ggd/space[%d]/objects_per_dimension[0]",
+        num_objects0d,
+        space_idx,
+    )
+
+    if len(grid_ggd.space[space_idx].objects_per_dimension[0].object[0].geometry) == 0:
+        raise RuntimeError("Geometry of object is empty.")
+
+    coordinates_type = grid_ggd.space[space_idx].coordinates_type
+    # coordinates_type changed from INT_1D to an AoS of identifiers in DD4.0.0
+    try:
+        coord_indices = [int(ct) for ct in coordinates_type.value]
+    except KeyError:
+        coord_indices = [int(ct.index.value) for ct in coordinates_type]
+
+    coord_id = identifiers.coordinate_identifier
+    X, Y, Z = coord_id.x.value, coord_id.y.value, coord_id.z.value
+    R, PHI = coord_id.r.value, coord_id.phi.value
+
+    # Old version of GGD Fortran library (<=1.12.0) did not set coordinate identifiers
+    # correctly, setting the points in r,phi-coordinates instead of r,z. For this case
+    # we overwrite the coordinate identifiers.
+    # This issue has been fixed in the following commit:
+    # https://github.com/iterorganization/GGD/commit/23af2f113e550fa6e8d05c982ddae53bf29c1cf1
+    # if grid_ggd.space[
+    #     space_idx
+    # ].geometry_type.name.value == "Poloidal" and coord_indices == [
+    #     R,
+    #     PHI,
+    # ]:
+    #     logger.warning(
+    #         "The geometry type was set to 'Poloidal' but the coordinate identifiers "
+    #         "were set to (r, phi). They have been interpreted as (r, z) instead."
+    #     )
+    #     coord_indices = [R, Z]
+
+    supported = {X, Y, Z, R, PHI}
+    unsupported = set(coord_indices) - supported
+    if unsupported:
+        logger.error(
+            "Unsupported coordinate types in '%s', space[%d]: %s. They will be ignored",
+            ids_name,
+            space_idx,
+            unsupported,
+        )
+
+    # Map coordinate identifier to position in geometry array
+    coord_pos = {coord_index: idx for idx, coord_index in enumerate(coord_indices)}
+
+    objects = grid_ggd.space[space_idx].objects_per_dimension[0].object
+    points.Allocate(num_objects0d, 0)
+    # Direct access can do tensorized!
+    geom = objects[: len(objects)].geometry.value
+
+    if X in coord_pos:
+        x = geom[:, coord_pos[X]]
+    if Y in coord_pos:
+        y = geom[:, coord_pos[Y]]
+    if Z in coord_pos:
+        z = geom[:, coord_pos[Z]]
+
+    # Handle cylindrical coordinates
+    if R in coord_pos:
+        r = geom[:, coord_pos[R]]
+        phi = geom[:, coord_pos[PHI]] if PHI in coord_pos else 0.0
+        x = r * np.cos(phi)
+        y = r * np.sin(phi)
+
+    arr = np.vstack((x, y, z), dtype=np.float32)
+    points.SetData(numpy_to_vtk(arr.T))
+
+
+def _fill_vtk_cell_array_from_gs2(
+    grid_ggd: H5pyIMASHelper, ugrid: vtkUnstructuredGrid
+) -> None:
+    """_fill_vtk_cell_array_from_gs() for wall IDS.
+
+    Args:
+        grid_ggd: a grid_ggd ids node.
+        ugrid: the vtk unstructured grid instance.
+        progress: Progress indicator for Paraview.
+    """
+    grid = grid_ggd.space[0].objects_per_dimension
+    target_indices = [2, 3]
+
+    total_cells = 0
+    for i in target_indices:
+        if i < len(grid):
+            total_cells += len(grid[i].object)
+    if total_cells == 0:
+        logger.info("No 2D or 3D objects found in grid_ggd/space[0].")
+        return
+
+    if (
+        # Only faces, no volumes
+        len(grid[3].object) == 0
+        # Only triangular faces
+        and np.array_equiv(grid[2].object[:].nodes.shape, [3])
+    ):
+        # Optimized path when we only have triangular faces and no 3D volumes in the GGD
+        cells = vtkCellArray()
+        connectivity = grid[2].object[:].nodes.value - 1
+        assert connectivity.shape[1] == 3
+        n = len(connectivity)
+        # VTK offsets need n + 1 entries (the last one marks the end of the final cell)
+        offsets = np.arange(n + 1) * 3
+        cells.SetData(numpy_to_vtk(offsets), numpy_to_vtk(connectivity.flatten()))
+        ugrid.SetCells(VTK_TRIANGLE, cells)
+
+    else:
+        max_cell_size = np.max(grid[2:4].object[:].nodes.shape)
+        ugrid.AllocateEstimate(total_cells, max_cell_size)
+
+        for obj_dimension in target_indices:
+            if obj_dimension >= len(grid):
+                continue
+
+            objects = grid[obj_dimension].object
+            n_objects = len(objects)
+            if n_objects == 0:
+                continue
+
+            logger.info(
+                "Reading %d elements from space[0]/objects_per_dimension[%d]",
+                len(objects),
+                obj_dimension,
+            )
+
+            node_values = objects[:n_objects].nodes.value
+            node_shape = objects[:n_objects].nodes.shape
+
+            for value, shape in zip(node_values, node_shape):
+                npts = shape[0]
+                pt_ids = value[:npts] - 1
+                cell_type = _get_vtk_cell_type(obj_dimension, npts)
+                ugrid.InsertNextCell(cell_type, npts, pt_ids)
+
+
+def _fill_vtk_cell_array_from_gs(
+    grid_ggd: H5pyIMASHelper, subset_idx: int, ugrid: vtkUnstructuredGrid, progress=None
+) -> None:
+    """Populate the cells in the vtk unstructured grid instance with elements from the
+    grid_ggd/grid_subset IDS node.
+
+    Args:
+        grid_ggd: a grid_ggd ids node.
+        subset_idx: an index into the grid_ggd/grid_subset AoS.
+        ugrid: the vtk unstructured grid instance.
+        progress: Progress indicator for Paraview.
+    """
+    grid_subset = grid_ggd.grid_subset[subset_idx]
+    num_gs_el = len(grid_subset.element)
+
+    try:
+        logger.info(
+            "Reading %d elements from %s",
+            num_gs_el,
+            grid_subset.identifier.name.value.decode(),
+        )
+    except KeyError:
+        logger.info(
+            "Reading %d elements from grid_ggd/grid_subset[%d]", num_gs_el, subset_idx
+        )
+
+    ugrid.AllocateEstimate(num_gs_el, 10)
+
+    def ensure_unique(values):
+        uniq = np.unique(values)
+        assert len(uniq) == 1
+        return uniq[0]
+
+    elements = grid_subset.element[:num_gs_el]
+    # We're assuming 1 object per element, test assumption
+    assert np.all(elements.object.shape == 1)
+    # Assume all objects live in the same space and dimension
+    obj_space = ensure_unique(elements.object[0].space.value) - 1
+    obj_dimension = ensure_unique(elements.object[0].dimension.value) - 1
+    obj_indices = elements.object[0].index.value - 1
+
+    all_nodes = (
+        grid_ggd.space[obj_space].objects_per_dimension[obj_dimension].object[:].nodes
+    )
+    # Assume all nodes have the same number of points
+    pt_ids = all_nodes.value - 1
+    npts = all_nodes.shape
+
+    for idx in obj_indices:
+        npt = npts[idx, 0]
+        cell_type = _get_vtk_cell_type(obj_dimension, npt)
+        assert cell_type != VTK_POLYHEDRON
+        ugrid.InsertNextCell(cell_type, npt, pt_ids[idx, :npt])
+
+
+def _get_vtk_cell_type(dimension: int, npts: int) -> int:
+    """Determines a suitable VTK cell type from given cell dimensionality and number of
+    points for that cell.
+
+    Args:
+        dimension: the number of dimensions for a cell.
+        npts: the number of points for a cell.
+
+    Returns:
+        VTK Cell Type
+    """
+    if dimension == 0:
+        return VTK_VERTEX
+
+    elif dimension == 1:
+        if npts == 2:
+            return VTK_LINE
+        else:
+            return VTK_POLY_LINE
+
+    elif dimension == 2:
+        if npts == 3:
+            return VTK_TRIANGLE
+        elif npts == 4:
+            return VTK_QUAD
+        else:
+            return VTK_POLYGON
+
+    elif dimension == 3:
+        vtk_map = {
+            4: VTK_TETRA,
+            5: VTK_PYRAMID,
+            6: VTK_WEDGE,
+            8: VTK_HEXAHEDRON,
+        }
+        return vtk_map.get(npts, VTK_POLYHEDRON)
+
+    else:
+        return VTK_EMPTY_CELL
