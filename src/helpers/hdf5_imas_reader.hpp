@@ -176,6 +176,51 @@ public:
         return read_at<T>(path_, indices_, shape_out);
     }
 
+    // Python: helper.value for a string field (variable-length UTF-8 in IMAS HDF5).
+    // Returns the selected strings as a flat row-major vector.
+    std::vector<std::string> strings(std::vector<hsize_t>* shape_out = nullptr) const
+    {
+        if (path_.empty()) throw std::logic_error("hdf5_imas_reader: no IDS field selected");
+        const std::string& name = path_;
+
+        detail::Handle dset(H5Dopen2(group_->get(), name.c_str(), H5P_DEFAULT), H5Dclose, name);
+        detail::Handle fspace(H5Dget_space(dset.get()), H5Sclose, name + " dataspace");
+
+        std::vector<hsize_t> dims(H5Sget_simple_extent_ndims(fspace.get()));
+        H5Sget_simple_extent_dims(fspace.get(), dims.data(), nullptr);
+
+        const Selection sel = make_selection(dims, indices_);
+        if (H5Sselect_hyperslab(fspace.get(), H5S_SELECT_SET, sel.start.data(), nullptr,
+                                sel.count.data(), nullptr) < 0)
+            throw std::runtime_error("hdf5_imas_reader: invalid selection for " + name);
+
+        detail::Handle mspace(H5Screate_simple(static_cast<int>(sel.count.size()),
+                                               sel.count.data(), nullptr),
+                              H5Sclose, "memory dataspace");
+
+        // Variable-length string memory type; HDF5 allocates each string.
+        detail::Handle memtype(H5Tcopy(H5T_C_S1), H5Tclose, "string type");
+        if (H5Tset_size(memtype.get(), H5T_VARIABLE) < 0 ||
+            H5Tset_cset(memtype.get(), H5T_CSET_UTF8) < 0)
+            throw std::runtime_error("hdf5_imas_reader: cannot set string type for " + name);
+
+        std::size_t n = 1;
+        for (hsize_t c : sel.count) n *= static_cast<std::size_t>(c);
+
+        std::vector<char*> buf(n, nullptr);
+        if (n > 0 && H5Dread(dset.get(), memtype.get(), mspace.get(), fspace.get(), H5P_DEFAULT,
+                             buf.data()) < 0)
+            throw std::runtime_error("hdf5_imas_reader: HDF5 string read failed for " + name);
+
+        std::vector<std::string> out;
+        out.reserve(n);
+        for (char* s : buf) out.emplace_back(s ? s : "");
+        if (n > 0) H5Dvlen_reclaim(memtype.get(), mspace.get(), H5P_DEFAULT, buf.data());
+
+        if (shape_out) *shape_out = sel.out_shape;
+        return out;
+    }
+
 private:
     Hdf5IMASHelper with_index(Index idx) const
     {

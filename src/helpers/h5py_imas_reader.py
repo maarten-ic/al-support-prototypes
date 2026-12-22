@@ -50,6 +50,10 @@ class H5pyIMASHelper:
     def __len__(self) -> int:
         return int(self.shape[0])
 
+    def __iter__(self):
+        for i in range(len(self)):
+            yield self[i]
+
     @property
     def value(self):
         return self._group[self._path][self._indices]

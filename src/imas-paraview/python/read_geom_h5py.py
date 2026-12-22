@@ -8,6 +8,7 @@ A collection of methods to read a grid_ggd IDS node into a VTK dataset.
 These methods copy contents from the grid_ggd/space and grid_ggd/grid_subset
 children into distinct vtkUnstructuredGrid objects.
 """
+
 import logging
 
 import numpy as np
@@ -230,76 +231,47 @@ def _fill_vtk_cell_array_from_gs(
         ugrid: the vtk unstructured grid instance.
         progress: Progress indicator for Paraview.
     """
-    raise NotImplementedError("Not yet implemented / tested for h5py")
     grid_subset = grid_ggd.grid_subset[subset_idx]
     num_gs_el = len(grid_subset.element)
 
-    if hasattr(grid_subset, "identifier"):
+    try:
         logger.info(
-            "Reading %d elements from %s", num_gs_el, grid_subset.identifier.name
+            "Reading %d elements from %s",
+            num_gs_el,
+            grid_subset.identifier.name.value.decode(),
         )
-    else:
+    except KeyError:
         logger.info(
             "Reading %d elements from grid_ggd/grid_subset[%d]", num_gs_el, subset_idx
         )
 
     ugrid.AllocateEstimate(num_gs_el, 10)
-    object_3d_pt_ids = vtkIdList()
 
-    for element in grid_subset.element:
-        if progress:
-            progress.increment(0.5 / num_gs_el)
-        for object_ in element.object:
-            obj_space = object_.space - 1
-            obj_index = object_.index - 1
-            obj_dimension = object_.dimension - 1
-            obj_nodes = (
-                grid_ggd.space[obj_space]
-                .objects_per_dimension[obj_dimension]
-                .object[obj_index]
-                .nodes
-            )
-            obj_boundary = (
-                grid_ggd.space[obj_space]
-                .objects_per_dimension[obj_dimension]
-                .object[obj_index]
-                .boundary
-            )
+    def ensure_unique(values):
+        uniq = np.unique(values)
+        assert len(uniq) == 1
+        return uniq[0]
 
-            # offset by -1 as fortran indexing used in IMAS( 1,...n)
-            pt_ids = [val - 1 for val in obj_nodes]
-            npts = len(pt_ids)
-            cell_type = _get_vtk_cell_type(obj_dimension, npts)
+    elements = grid_subset.element[:num_gs_el]
+    # We're assuming 1 object per element, test assumption
+    assert np.all(elements.object.shape == 1)
+    # Assume all objects live in the same space and dimension
+    obj_space = ensure_unique(elements.object[0].space.value) - 1
+    obj_dimension = ensure_unique(elements.object[0].dimension.value) - 1
+    obj_indices = elements.object[0].index.value - 1
 
-            if cell_type != VTK_POLYHEDRON:
-                ugrid.InsertNextCell(cell_type, npts, pt_ids)
+    all_nodes = (
+        grid_ggd.space[obj_space].objects_per_dimension[obj_dimension].object[:].nodes
+    )
+    # Assume all nodes have the same number of points
+    pt_ids = all_nodes.value - 1
+    npts = all_nodes.shape
 
-            elif cell_type == VTK_POLYHEDRON:
-                num_faces = len(obj_boundary)
-                object_3d_pt_ids.Reset()
-                object_3d_pt_ids.InsertNextId(num_faces)
-
-                for f in range(num_faces):
-                    object_2d_idx = obj_boundary[f].index - 1
-                    object_2d = (
-                        grid_ggd.space[obj_space]
-                        .objects_per_dimension[2]
-                        .object[object_2d_idx]
-                    )
-                    # offset by -1
-                    object_2d_pt_ids = [val - 1 for val in object_2d.nodes]
-                    num_face_pts = len(object_2d_pt_ids)
-
-                    # the format for 3d cell point ids is
-                    #   [numFace0Pts, p0, p1, .., numFace1Pts, p0, p1, ...]
-                    object_3d_pt_ids.InsertNextId(num_face_pts)
-
-                    for pt in object_2d_pt_ids:
-                        object_3d_pt_ids.InsertNextId(pt)
-
-                # the other overload (int, int, (int,...)) raises TypeError,
-                # so use the one with vtkIdList
-                ugrid.InsertNextCell(cell_type, object_3d_pt_ids)
+    for idx in obj_indices:
+        npt = npts[idx, 0]
+        cell_type = _get_vtk_cell_type(obj_dimension, npt)
+        assert cell_type != VTK_POLYHEDRON
+        ugrid.InsertNextCell(cell_type, npt, pt_ids[idx, :npt])
 
 
 def _get_vtk_cell_type(dimension: int, npts: int) -> int:
