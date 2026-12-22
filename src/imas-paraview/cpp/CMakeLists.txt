@@ -34,7 +34,10 @@ add_executable(wall-cpp-imas wall-cpp-imas.cpp)
 target_compile_options(wall-cpp-imas PRIVATE ${WALL_COMPILE_OPTIONS})
 target_link_libraries(wall-cpp-imas PRIVATE PkgConfig::AL_CPP ${WALL_LINK_LIBRARIES})
 
+# Header-only helpers shared with the rest of the repo (src/helpers).
+get_filename_component(HELPERS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../helpers" ABSOLUTE)
+
 add_executable(wall-cpp-hdf5 wall-cpp-hdf5.cpp)
 target_compile_options(wall-cpp-hdf5 PRIVATE ${WALL_COMPILE_OPTIONS})
-target_include_directories(wall-cpp-hdf5 PRIVATE ${HDF5_INCLUDE_DIRS})
+target_include_directories(wall-cpp-hdf5 PRIVATE ${HDF5_INCLUDE_DIRS} ${HELPERS_DIR})
 target_link_libraries(wall-cpp-hdf5 PRIVATE ${HDF5_LIBRARIES} ${WALL_LINK_LIBRARIES})

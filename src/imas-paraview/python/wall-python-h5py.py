@@ -4,9 +4,8 @@ import time
 
 print(time.time_ns(), "START script", sys.argv)
 
-import h5py
+from h5py_imas_reader import H5pyDBEntry
 from read_geom_h5py import (
-    H5PyIMASHelper,
     convert_grid_subset_geometry_to_unstructured_grid,
     fill_vtk_points,
 )
@@ -27,10 +26,11 @@ def main():
     logging.basicConfig(level="INFO")
 
     path, outfile = sys.argv[-2:]
-    group = h5py.File(path + "wall.h5")["wall"]
+    entry = H5pyDBEntry(path, "r")
+    wall = entry.get("wall")
     print(time.time_ns(), "Wall HDF5 group opened")
 
-    grid_ggd = H5PyIMASHelper(group, "description_ggd[]&grid_ggd[]", (0, 0))
+    grid_ggd = wall.description_ggd[0].grid_ggd[0]
     points = vtkPoints()
     fill_vtk_points(grid_ggd, 0, points, "wall")
     print(time.time_ns(), "VTK points created")

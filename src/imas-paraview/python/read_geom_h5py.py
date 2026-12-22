@@ -8,11 +8,10 @@ A collection of methods to read a grid_ggd IDS node into a VTK dataset.
 These methods copy contents from the grid_ggd/space and grid_ggd/grid_subset
 children into distinct vtkUnstructuredGrid objects.
 """
-
 import logging
 
-import h5py
 import numpy as np
+from h5py_imas_reader import H5pyIMASHelper
 from imas import identifiers
 from vtk import vtkCellArray
 from vtkmodules.util.numpy_support import numpy_to_vtk
@@ -36,41 +35,8 @@ from vtkmodules.vtkCommonDataModel import (
 logger = logging.getLogger("imas_paraview")
 
 
-class H5PyIMASHelper:
-    """Helper class that (without guarantees!) attempts to be source-compatible with
-    IMAS-Python code, but uses direct h5py data access."""
-
-    def __init__(self, h5group: h5py.Group, basepath: str, indices: tuple):
-        self.h5group = h5group
-        self.basepath = basepath
-        self.indices = indices
-
-    def __getitem__(self, value) -> "H5PyIMASHelper":
-        return H5PyIMASHelper(
-            self.h5group, self.basepath + "[]", self.indices + (value,)
-        )
-
-    def __getattr__(self, value: str) -> "H5PyIMASHelper":
-        return H5PyIMASHelper(self.h5group, f"{self.basepath}&{value}", self.indices)
-
-    def __len__(self) -> int:
-        return int(self.shape[0])
-
-    @property
-    def value(self):
-        return self.h5group[self.basepath][self.indices]
-
-    @property
-    def shape(self):
-        try:
-            shape = self.h5group[self.basepath + "[]&AOS_SHAPE"]
-        except KeyError:
-            shape = self.h5group[self.basepath + "_SHAPE"]
-        return shape[self.indices]
-
-
 def convert_grid_subset_geometry_to_unstructured_grid(
-    grid_ggd: H5PyIMASHelper, subset_idx: int, vtk_grid_points
+    grid_ggd: H5pyIMASHelper, subset_idx: int, vtk_grid_points
 ) -> vtkUnstructuredGrid:
     """Copy the elements found in given grid_ggd/grid_subset IDS node into a
     vtkUnstructuredGrid instance. This method uses the supplied point coordinates in
@@ -96,7 +62,7 @@ def convert_grid_subset_geometry_to_unstructured_grid(
 
 
 def fill_vtk_points(
-    grid_ggd: H5PyIMASHelper,
+    grid_ggd: H5pyIMASHelper,
     space_idx: int,
     points: vtkPoints,
     ids_name: str,
@@ -187,7 +153,7 @@ def fill_vtk_points(
 
 
 def _fill_vtk_cell_array_from_gs2(
-    grid_ggd: H5PyIMASHelper, ugrid: vtkUnstructuredGrid
+    grid_ggd: H5pyIMASHelper, ugrid: vtkUnstructuredGrid
 ) -> None:
     """_fill_vtk_cell_array_from_gs() for wall IDS.
 
@@ -253,7 +219,7 @@ def _fill_vtk_cell_array_from_gs2(
 
 
 def _fill_vtk_cell_array_from_gs(
-    grid_ggd: H5PyIMASHelper, subset_idx: int, ugrid: vtkUnstructuredGrid, progress=None
+    grid_ggd: H5pyIMASHelper, subset_idx: int, ugrid: vtkUnstructuredGrid, progress=None
 ) -> None:
     """Populate the cells in the vtk unstructured grid instance with elements from the
     grid_ggd/grid_subset IDS node.
