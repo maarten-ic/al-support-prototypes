@@ -14,6 +14,7 @@ import logging
 import h5py
 import numpy as np
 from imas import identifiers
+from vtk import vtkCellArray
 from vtkmodules.util.numpy_support import numpy_to_vtk
 from vtkmodules.vtkCommonCore import vtkIdList, vtkPoints
 from vtkmodules.vtkCommonDataModel import (
@@ -206,9 +207,22 @@ def _fill_vtk_cell_array_from_gs2(
         logger.info("No 2D or 3D objects found in grid_ggd/space[0].")
         return
 
-    # Original
-    tensorized = False
-    if not tensorized:
+    if (
+        # Only faces, no volumes
+        len(grid[3].object) == 0
+        # Only triangular faces
+        and np.array_equiv(grid[2].object[:].nodes.shape, [3])
+    ):
+        # Optimized path when we only have triangular faces and no 3D volumes in the GGD
+        cells = vtkCellArray()
+        connectivity = grid[2].object[:].nodes.value - 1
+        assert connectivity.shape[1] == 3
+        n = len(connectivity)
+        offsets = np.arange(n) * 3
+        cells.SetData(numpy_to_vtk(offsets), numpy_to_vtk(connectivity.flatten()))
+        ugrid.SetCells(VTK_TRIANGLE, cells)
+
+    else:
         max_cell_size = np.max(grid[2:4].object[:].nodes.shape)
         ugrid.AllocateEstimate(total_cells, max_cell_size)
 

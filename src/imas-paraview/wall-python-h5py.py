@@ -18,7 +18,7 @@ def write_binary_vtu(grid: vtkUnstructuredGrid, filename: str) -> None:
     writer = vtkXMLUnstructuredGridWriter()
     writer.SetFileName(filename)
     writer.SetInputData(grid)
-    # writer.SetDataModeToBinary()
+    writer.SetDataModeToBinary()
     writer.Write()
 
 
